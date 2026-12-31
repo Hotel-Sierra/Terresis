@@ -26,6 +26,13 @@ interface SettingsModalProps {
   onClearAll: () => void;
 }
 
+const PRESET_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.5-flash',
+  'gemini-3.1-pro-preview',
+];
+
 export function SettingsModal({
   open,
   settings,
@@ -36,6 +43,9 @@ export function SettingsModal({
   onClearAll,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [customModelMode, setCustomModelMode] = useState(
+    () => !PRESET_MODELS.includes(settings.geminiModel),
+  );
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -43,6 +53,7 @@ export function SettingsModal({
   React.useEffect(() => {
     if (open) {
       setDraft(settings);
+      setCustomModelMode(!PRESET_MODELS.includes(settings.geminiModel));
       setTestResult(null);
     }
   }, [open, settings]);
@@ -171,14 +182,34 @@ export function SettingsModal({
                   Gemini Model
                 </label>
                 <select
-                  value={draft.geminiModel}
-                  onChange={(e) => setDraft({ ...draft, geminiModel: e.target.value })}
+                  value={customModelMode ? 'custom' : draft.geminiModel}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'custom') {
+                      setCustomModelMode(true);
+                    } else {
+                      setCustomModelMode(false);
+                      setDraft({ ...draft, geminiModel: val });
+                    }
+                    setTestResult(null);
+                  }}
                   className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-[12px] text-slate-800 outline-none focus:border-[#14532d]"
                 >
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro (Deep Research)</option>
-                  <option value="gemini-2.0-flash">gemini-2.0-flash (Fast)</option>
+                  <option value="gemini-3.8-flash">gemini-3.8-flash (Recommended)</option>
+                  <option value="gemini-3.7-flash">gemini-3.7-flash (Fast Alternative)</option>
+                  <option value="gemini-3.5-flash">gemini-3.5-flash (Balanced Flash)</option>
+                  <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Deep Reasoning)</option>
+                  <option value="custom">Custom Model ID</option>
                 </select>
+                {customModelMode && (
+                  <input
+                    type="text"
+                    value={draft.geminiModel}
+                    onChange={(e) => setDraft({ ...draft, geminiModel: e.target.value })}
+                    placeholder="e.g. gemini-3.8-flash"
+                    className="mt-2 w-full rounded-md border border-slate-200 px-3 py-1.5 font-mono text-[11.5px] text-slate-800 outline-none focus:border-[#14532d]"
+                  />
+                )}
               </div>
               <div className="flex items-end pb-1.5">
                 <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-slate-700">

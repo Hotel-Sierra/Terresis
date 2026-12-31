@@ -7,9 +7,19 @@ const KEYS = {
   activity: 'terresis_sa_activity_v1',
 };
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
+const DEPRECATED_MODELS = new Set([
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+]);
+
 export const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: DEFAULT_GEMINI_MODEL,
   useSearchGrounding: true,
   senderName: 'HarshilRaj',
   senderTitle: 'Business Development, South Asia',
@@ -41,7 +51,11 @@ export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(KEYS.settings);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+    const merged = { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+    if (!merged.geminiModel || DEPRECATED_MODELS.has(merged.geminiModel.trim())) {
+      merged.geminiModel = DEFAULT_GEMINI_MODEL;
+    }
+    return merged;
   } catch {
     return DEFAULT_SETTINGS;
   }

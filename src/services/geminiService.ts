@@ -77,20 +77,30 @@ async function callGemini(
     throw new Error('No Gemini API key configured. Open Settings to add your key.');
   }
 
-  const model = settings.geminiModel?.trim() || 'gemini-2.5-flash';
+  const model = settings.geminiModel?.trim() || 'gemini-3.8-flash';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const useSearch = options?.useSearch ?? settings.useSearchGrounding;
+  const isGemini3 = /^gemini-3/i.test(model);
+
+  const generationConfig: Record<string, unknown> = {
+    ...(!useSearch && options?.jsonMode !== false
+      ? { responseMimeType: 'application/json' }
+      : {}),
+  };
+
+  if (isGemini3) {
+    // Gemini 3.x models use thinkingLevel instead of legacy temperature tuning
+    generationConfig.thinkingConfig = {
+      thinkingLevel: options?.useSearch === false && options?.temperature === 0 ? 'LOW' : 'MEDIUM',
+    };
+  } else {
+    generationConfig.temperature = options?.temperature ?? 0.35;
+  }
 
   const body: Record<string, unknown> = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: options?.temperature ?? 0.35,
-      // Avoid responseMimeType when search grounding is enabled (some Gemini endpoints reject the combination)
-      ...(!useSearch && options?.jsonMode !== false
-        ? { responseMimeType: 'application/json' }
-        : {}),
-    },
+    generationConfig,
   };
 
   if (useSearch) {
@@ -110,6 +120,38 @@ async function callGemini(
     // Graceful retry without google_search if search tool is unsupported on selected model
     if (useSearch && /google_search|tool|not supported|unknown/i.test(msg)) {
       return callGemini(settings, prompt, { ...options, useSearch: false });
+    }
+    // Graceful retry without thinkingConfig if model variant doesn't accept it
+    if (isGemini3 && /thinking|unknown name/i.test(msg)) {
+      const fallbackRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig:
+            !useSearch && options?.jsonMode !== false
+              ? { responseMimeType: 'application/json' }
+              : {},
+          ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
+        }),
+      });
+      const fallbackData = (await fallbackRes.json()) as GeminiResponse;
+      if (fallbackRes.ok) {
+        const fbCandidate = fallbackData.candidates?.[0];
+        const fbText = (fbCandidate?.content?.parts || []).map((p) => p.text || '').join('\n').trim();
+        if (!fbText) throw new Error('Empty response received from Gemini.');
+        const fbSources: Array<{ title: string; url: string }> = [];
+        const fbSeen = new Set<string>();
+        for (const chunk of fbCandidate?.groundingMetadata?.groundingChunks || []) {
+          const uri = chunk.web?.uri;
+          if (uri && !fbSeen.has(uri)) {
+            fbSeen.add(uri);
+            fbSources.push({ title: chunk.web?.title || uri, url: uri });
+          }
+        }
+        return { text: fbText, sources: fbSources.slice(0, 5) };
+      }
+      throw new Error(fallbackData.error?.message || msg);
     }
     throw new Error(msg);
   }
