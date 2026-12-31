@@ -565,8 +565,8 @@ export default function App() {
     const now = new Date().toISOString();
     const p: Prospect = {
       id: `url-${Date.now()}`,
-      name: 'Procurement Team',
-      role: intel.targetRoles[0] || '',
+      name: intel.personName || 'Procurement Team',
+      role: intel.personRole || intel.targetRoles[0] || '',
       company: intel.company,
       industry: intel.industry,
       city: intel.city,

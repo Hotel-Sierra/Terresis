@@ -21,7 +21,9 @@ import type {
 import { CURATED_OFFLINE_DISCOVERIES } from '../data/demoProspects';
 import {
   analyzeUrlWithAI,
+  detectUrlKind,
   discoverPlantsWithAI,
+  type DetectedUrlKind,
 } from '../services/geminiService';
 import {
   cleanNoEmDash,
@@ -33,6 +35,9 @@ import { PriorityBadge, ProductBadge } from './ui/Badges';
 
 export interface UrlIntelResult {
   url: string;
+  urlKind: DetectedUrlKind;
+  personName?: string;
+  personRole?: string;
   company: string;
   city: string;
   state: IndianState;
@@ -63,6 +68,41 @@ const EXAMPLE_PROMPTS = [
   'Precast & concrete admixture firms in Chennai',
   'Sugar mills in Kolhapur & Nashik',
 ];
+
+const EXAMPLE_BUYER_QUERIES = [
+  'Pidilite Industries',
+  'SRF Limited',
+  'Kajaria Ceramics',
+  'Fosroc India',
+];
+
+const EXAMPLE_URLS = [
+  'https://www.srf.com',
+  'https://www.pidilite.com',
+  'https://www.kajariaceramics.com',
+];
+
+function inferNameFromLinkedInSlug(rawUrl: string, kind: DetectedUrlKind): string {
+  try {
+    const u = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+    const match =
+      kind === 'linkedin-person'
+        ? u.pathname.match(/\/in\/([^/?#]+)/i)
+        : u.pathname.match(/\/company\/([^/?#]+)/i);
+    if (!match?.[1]) return '';
+    // Strip trailing random LinkedIn hash segment like -a1b2c3d4
+    const cleaned = decodeURIComponent(match[1])
+      .replace(/-[0-9a-f]{6,}$/i, '')
+      .replace(/-\d{4,}$/, '');
+    return cleaned
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ');
+  } catch {
+    return '';
+  }
+}
 
 function inferCompanyFromUrl(rawUrl: string): string {
   try {
@@ -158,31 +198,47 @@ export function DiscoveryPanel({
     setUrlAdded(false);
 
     try {
+      const urlKind = detectUrlKind(normalized);
       if (hasKey) {
         const intel = await analyzeUrlWithAI(normalized, settings);
         setUrlResult({ ...intel, url: normalized, mode: 'ai' });
-        onLogDiscovery(`AI link intel analyzed: ${intel.company} (${normalized})`);
+        onLogDiscovery(
+          `AI ${urlKind === 'linkedin-person' ? 'LinkedIn buyer' : 'link'} intel analyzed: ${intel.personName || intel.company}`,
+        );
       } else {
-        const company = inferCompanyFromUrl(normalized);
+        const slugName =
+          urlKind !== 'website' ? inferNameFromLinkedInSlug(normalized, urlKind) : '';
+        const company =
+          urlKind === 'linkedin-person'
+            ? 'Verify Company'
+            : slugName || inferCompanyFromUrl(normalized);
         const industry = inferIndustryFromText(raw);
         const state = inferStateFromCity(raw);
         const productMatch = inferProductMatch(industry, raw);
         setUrlResult({
           url: normalized,
+          urlKind,
+          personName: urlKind === 'linkedin-person' ? slugName || undefined : undefined,
           company,
           city: '',
           state,
           industry,
           productMatch,
           requirement: `${productMatch} evaluation inferred from URL keywords.`,
-          whatTheyMake: `${company} appears to operate in ${industry} (offline URL parse; add a Gemini API key in Settings for live website lookup).`,
+          whatTheyMake:
+            urlKind === 'linkedin-person'
+              ? `Detected LinkedIn profile for ${slugName || 'this contact'}. LinkedIn restricts direct scraping, so add a Gemini API key in Settings to search public mentions (news, company role, events) or paste their company website too.`
+              : `${company} appears to operate in ${industry} (offline URL parse; add a Gemini API key in Settings for live website lookup).`,
           magnesiaNeed: `Potential ${productMatch} use case aligned to ${industry.toLowerCase()} production processes.`,
-          buyerAngle: 'Open by asking which grade specs they currently buy and offer a COA benchmark.',
+          buyerAngle:
+            urlKind === 'linkedin-person'
+              ? 'Verify their plant/role on LinkedIn first, then lead with a concise sample or COA offer relevant to their line.'
+              : 'Open by asking which grade specs they currently buy and offer a COA benchmark.',
           targetRoles: ['Head of Procurement', 'R&D Manager', 'Plant Head'],
           sources: [],
           mode: 'local',
         });
-        onLogDiscovery(`Offline URL parse completed for ${company}`);
+        onLogDiscovery(`Offline URL parse completed for ${slugName || company}`);
       }
     } catch (err) {
       onError(
@@ -287,34 +343,59 @@ export function DiscoveryPanel({
       {/* Input Area */}
       <div className="px-4 py-3">
         {activeTool === 'link' ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void runUrlIntel();
-            }}
-            className="flex flex-col gap-2 sm:flex-row"
-          >
-            <div className="relative flex-1">
-              <Globe className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Paste any company website or LinkedIn profile URL (e.g. https://company.in)..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50/50 py-2 pl-9 pr-3 text-[13px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#14532d] focus:bg-white focus:ring-2 focus:ring-[#14532d]/10"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading || !urlInput.trim()}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#14532d] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#0f3f22] disabled:opacity-50"
+          <div className="space-y-2.5">
+            <p className="text-[11.5px] text-slate-500">
+              Paste a <span className="font-medium text-slate-700">company website</span> (best for instant 3-bullet briefs) or a <span className="font-medium text-slate-700">LinkedIn profile/company URL</span> (searches public web mentions only, since LinkedIn blocks private scraping).
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runUrlIntel();
+              }}
+              className="flex flex-col gap-2 sm:flex-row"
             >
-              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-              {loading ? 'Analyzing...' : 'Pull 3-Bullet Brief'}
-            </button>
-          </form>
+              <div className="relative flex-1">
+                <Globe className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder="https://www.srf.com  or  https://linkedin.com/in/..."
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/50 py-2 pl-9 pr-3 text-[13px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#14532d] focus:bg-white focus:ring-2 focus:ring-[#14532d]/10"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading || !urlInput.trim()}
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#14532d] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#0f3f22] disabled:opacity-50"
+              >
+                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
+                {loading ? 'Analyzing...' : 'Pull 3-Bullet Brief'}
+              </button>
+            </form>
+            {!urlResult && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400">Sample sites:</span>
+                {EXAMPLE_URLS.map((site) => (
+                  <button
+                    key={site}
+                    type="button"
+                    onClick={() => setUrlInput(site)}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 transition-colors hover:border-[#14532d]/40 hover:bg-[#eef5f0] hover:text-[#14532d]"
+                  >
+                    {site.replace(/^https?:\/\/(www\.)?/, '')}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         ) : (
           <div className="space-y-2.5">
+            <p className="text-[11.5px] text-slate-500">
+              {activeTool === 'people'
+                ? 'Enter a specific company name to identify the exact buyer roles to contact (e.g. R&D Head, Procurement Manager), public leaders when available, and LinkedIn lookup shortcuts.'
+                : 'Search an industry + city to discover target Indian plants matched to Manmag, XPmag, or XLcure with ready Email and WhatsApp pitches.'}
+            </p>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -330,8 +411,8 @@ export function DiscoveryPanel({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={
                     activeTool === 'people'
-                      ? 'Search buyers/roles at a company (e.g. "R&D and Procurement leads at Pidilite Industries")...'
-                      : 'Discover plants + pitch (e.g. "Rubber gasket manufacturers in Pune")...'
+                      ? 'Company name (e.g. "Pidilite Industries" or "SRF Limited")...'
+                      : 'Industry & city (e.g. "Rubber gasket manufacturers in Pune")...'
                   }
                   className="w-full rounded-lg border border-slate-200 bg-slate-50/50 py-2 pl-9 pr-3 text-[13px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#14532d] focus:bg-white focus:ring-2 focus:ring-[#14532d]/10"
                 />
@@ -369,6 +450,22 @@ export function DiscoveryPanel({
                 ))}
               </div>
             )}
+
+            {activeTool === 'people' && !results.length && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400">Try company:</span>
+                {EXAMPLE_BUYER_QUERIES.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => void runDiscovery(`Procurement, R&D and technical buyer leads at ${sample} India`)}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 transition-colors hover:border-[#14532d]/40 hover:bg-[#eef5f0] hover:text-[#14532d]"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -379,14 +476,23 @@ export function DiscoveryPanel({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h4 className="text-[14px] font-semibold text-slate-900">
-                    {urlResult.company}
+                    {urlResult.urlKind === 'linkedin-person' && urlResult.personName
+                      ? `${urlResult.personName}${urlResult.personRole ? ` · ${urlResult.personRole}` : ''}`
+                      : urlResult.company}
                   </h4>
                   <ProductBadge product={urlResult.productMatch} />
                   <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                    {urlResult.urlKind === 'linkedin-person'
+                      ? 'LinkedIn Profile'
+                      : urlResult.urlKind === 'linkedin-company'
+                        ? 'LinkedIn Company'
+                        : 'Website'}
+                    {' · '}
                     {urlResult.mode === 'ai' ? 'Gemini Web Intel' : 'Offline Preview'}
                   </span>
                 </div>
                 <p className="mt-0.5 text-[12px] text-slate-500">
+                  {urlResult.urlKind === 'linkedin-person' && urlResult.company ? `${urlResult.company} · ` : ''}
                   {urlResult.industry}
                   {urlResult.city ? ` · ${urlResult.city}` : ''}
                   {urlResult.state !== 'Other' ? `, ${urlResult.state}` : ''} · {urlResult.url}
@@ -417,7 +523,9 @@ export function DiscoveryPanel({
 
             <ul className="mt-3 space-y-1.5 text-[12.5px] leading-snug text-slate-700">
               <li>
-                <span className="font-semibold text-slate-900">What they make:</span>{' '}
+                <span className="font-semibold text-slate-900">
+                  {urlResult.urlKind === 'linkedin-person' ? 'Background & role:' : 'What they make:'}
+                </span>{' '}
                 {urlResult.whatTheyMake}
               </li>
               <li>
@@ -430,22 +538,29 @@ export function DiscoveryPanel({
               </li>
             </ul>
 
-            {urlResult.sources.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap gap-3 border-t border-[#c6dccd]/60 pt-2">
-                {urlResult.sources.map((s) => (
-                  <a
-                    key={s.url}
-                    href={s.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#14532d] hover:underline"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    {s.title.slice(0, 34)}
-                  </a>
-                ))}
-              </div>
-            )}
+            <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-[#c6dccd]/60 pt-2 text-[11px]">
+              <a
+                href={`https://www.google.com/search?q=${encodeURIComponent(`${urlResult.personName || ''} ${urlResult.company !== 'Verify Company' ? urlResult.company : ''} LinkedIn`.trim())}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-[#14532d]"
+              >
+                <Search className="h-3 w-3" />
+                Search Public Mentions / LinkedIn
+              </a>
+              {urlResult.sources.map((s) => (
+                <a
+                  key={s.url}
+                  href={s.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-[#14532d] hover:underline"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  {s.title.slice(0, 34)}
+                </a>
+              ))}
+            </div>
           </div>
         )}
 
@@ -542,12 +657,21 @@ export function DiscoveryPanel({
                       )}
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
-                      <span className="truncate text-[11px] text-slate-500">
-                        {card.contactName
-                          ? `${card.contactName}${card.contactRole ? ` · ${card.contactRole}` : ''}`
-                          : 'Contact lookup ready'}
-                      </span>
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                      <a
+                        href={`https://www.google.com/search?q=${encodeURIComponent(`${card.contactName || card.targetRoles[0] || ''} ${card.company} LinkedIn`.trim())}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-slate-500 hover:text-[#14532d]"
+                        title="Find matching buyer profile on LinkedIn"
+                      >
+                        <Search className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {card.contactName
+                            ? `${card.contactName}${card.contactRole ? ` · ${card.contactRole}` : ''}`
+                            : 'Find buyer on LinkedIn'}
+                        </span>
+                      </a>
                       {added ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#14532d]">
                           <Check className="h-3.5 w-3.5" />

@@ -317,10 +317,22 @@ Return ONLY raw valid JSON matching this exact schema:
   };
 }
 
+export type DetectedUrlKind = 'website' | 'linkedin-person' | 'linkedin-company';
+
+export function detectUrlKind(urlInput: string): DetectedUrlKind {
+  const lower = urlInput.toLowerCase();
+  if (/linkedin\.com\/in\//.test(lower)) return 'linkedin-person';
+  if (/linkedin\.com\/company\//.test(lower)) return 'linkedin-company';
+  return 'website';
+}
+
 export async function analyzeUrlWithAI(
   urlInput: string,
   settings: AppSettings,
 ): Promise<{
+  urlKind: DetectedUrlKind;
+  personName?: string;
+  personRole?: string;
   company: string;
   city: string;
   state: IndianState;
@@ -334,26 +346,36 @@ export async function analyzeUrlWithAI(
   estAnnualVolumeMt?: number;
   sources: Array<{ title: string; url: string }>;
 }> {
+  const urlKind = detectUrlKind(urlInput);
+
+  const taskInstruction =
+    urlKind === 'linkedin-person'
+      ? `The URL is a LinkedIn PERSON profile (${urlInput}). LinkedIn blocks direct scraping, so use web search ONLY for publicly indexed information about this person/name and their company (press releases, public bio snippets, events). Do NOT invent fake employment history, email addresses, or phone numbers. If public details are limited, clearly note that and derive the likely commercial angle honestly.`
+      : urlKind === 'linkedin-company'
+        ? `The URL is a LinkedIn COMPANY page (${urlInput}). Use web search to identify what this company manufactures, their Indian plants/cities, and likely Terresis mineral fit.`
+        : `Analyze this company website (${urlInput}) using web search to summarize what they manufacture, their Indian footprint, and likely Terresis mineral fit.`;
+
   const prompt = `You are a commercial intelligence analyst for Terresis South Asia (Groupe Roullier).
 ${PRODUCT_CONTEXT}
 
-Analyze this company website or profile URL using web search if available:
-URL: ${urlInput}
+${taskInstruction}
 
 Extract a concise 3-bullet commercial brief for a Terresis sales rep.
 Return ONLY raw valid JSON:
 {
-  "company": "company name",
-  "city": "Indian city or headquarter city",
+  "personName": "publicly verified full name if linkedin-person, else empty string",
+  "personRole": "publicly verified title/role if linkedin-person, else empty string",
+  "company": "company name (or 'Verify Company' if not publicly confirmed)",
+  "city": "Indian city or headquarter city (empty string if unknown)",
   "state": "Gujarat" | "Maharashtra" | "Tamil Nadu" | "Karnataka" | "Rajasthan" | "Andhra Pradesh" | "Telangana" | "Other",
   "industry": "Rubber Compounding" | "Specialty Chemicals" | "Ceramics & Glass" | "Sugar Refining" | "Construction Chemicals" | "Precast & Concrete" | "Other Industrial",
   "productMatch": "Manmag" | "XPmag" | "XLcure",
   "requirement": "1 concise sentence describing likely magnesia/admixture requirement",
-  "whatTheyMake": "bullet 1: what they make and key markets",
+  "whatTheyMake": "bullet 1: for website/company = what they make; for person = publicly found background & company role (be honest if limited)",
   "magnesiaNeed": "bullet 2: likely magnesium oxide or admixture use case",
-  "buyerAngle": "bullet 3: suggested B2B buyer angle to open conversation",
+  "buyerAngle": "bullet 3: suggested B2B opener tailored to this person or buyer team",
   "targetRoles": ["Role 1", "Role 2", "Role 3"],
-  "estAnnualVolumeMt": number
+  "estAnnualVolumeMt": number (0 if unclear)
 }`;
 
   const { text, sources } = await callGemini(settings, prompt, { jsonMode: true, temperature: 0.25 });
@@ -367,6 +389,9 @@ Return ONLY raw valid JSON:
   const vol = Number(parsed.estAnnualVolumeMt);
 
   return {
+    urlKind,
+    personName: cleanNoEmDash(String(parsed.personName || '')) || undefined,
+    personRole: cleanNoEmDash(String(parsed.personRole || '')) || undefined,
     company: cleanNoEmDash(String(parsed.company || 'Unknown Company')),
     city: cleanNoEmDash(String(parsed.city || '')),
     state,
