@@ -143,6 +143,15 @@ export function DiscoveryPanel({
   const runUrlIntel = async () => {
     const raw = urlInput.trim();
     if (!raw) return;
+    // Prevent accidentally sending an API key as a URL
+    if (/^(AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_-]{20,})$/.test(raw)) {
+      setUrlInput('');
+      onError(
+        'That looks like an API key, not a URL',
+        'Cleared the box for safety. Paste your Gemini API key inside Settings (bottom-left gear icon) instead.',
+      );
+      return;
+    }
     const normalized = raw.startsWith('http') ? raw : `https://${raw}`;
     setLoading(true);
     setResults([]);

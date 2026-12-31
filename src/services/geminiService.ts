@@ -120,7 +120,12 @@ async function requestGeminiSingle(
 
   if (!res.ok) {
     const msg = data.error?.message || `Gemini API returned HTTP ${res.status}`;
-    if (useSearch && /google_search|tool|not supported|unknown/i.test(msg)) {
+    // Retry without google_search if search tool is unsupported OR hits free-tier grounding quota
+    if (
+      useSearch &&
+      (res.status === 429 ||
+        /google_search|tool|not supported|unknown|quota|billing|rate[\s-]?limit/i.test(msg))
+    ) {
       return requestGeminiSingle(apiKey, model, prompt, false, jsonMode, temperature);
     }
     if (isGemini3 && /thinking|unknown name/i.test(msg)) {
